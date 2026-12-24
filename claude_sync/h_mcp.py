@@ -94,19 +94,23 @@ def _search_dirs(home):
     return out
 
 
+def _executable(folder, name):
+    # Windows runs only a file with one of these extensions; npx without one is a sh script.
+    exts = os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").lower().split(";") if os.name == "nt" else [""]
+    for ext in exts:
+        cand = os.path.join(folder, name + ext)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def cmd_which(args, stdin):
     """For each name, the first matching executable in the search dirs, or null.
     For each dir, whether it exists (used to check a project's folder on this side)."""
     search = _search_dirs(args["home"])
     names = {}
     for name in args.get("names", []):
-        found = None
-        for d in search:
-            cand = os.path.join(d, name)
-            if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                found = cand
-                break
-        names[name] = found
+        names[name] = next(filter(None, (_executable(d, name) for d in search)), None)
     exist = {d: os.path.isdir(d) for d in args.get("dirs", [])}
     return {"names": names, "dirs": exist}
 

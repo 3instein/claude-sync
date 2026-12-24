@@ -1,6 +1,6 @@
 ---
 name: claude-sync
-description: Sync Claude Code state between this Mac and the Ubuntu PC over SSH. Use for "sync with the PC", "sync with the Mac", "sync Claude", "is Claude in sync", or "I am moving to the other machine".
+description: Sync Claude Code state between this Mac and the PC (Windows or Ubuntu) over SSH. Use for "sync with the PC", "sync with the Mac", "sync Claude", "is Claude in sync", or "I am moving to the other machine".
 ---
 
 # claude-sync
@@ -11,15 +11,15 @@ Sync `~/.claude` and the desktop app's Code tab data with the other machine.
 
 Run `uname -s`.
 
-- `Darwin`: the other machine is `ubuntu-pc`.
-- `Linux`: the other machine is `mac`.
+- `Darwin`: the other machine is the PC. Read the `Host` names in `~/.ssh/config`: use `windows-pc` if it is there, else `ubuntu-pc`. If the user names one of them, use that one.
+- `Linux`, or a name that starts with `MINGW` or `MSYS` (Windows): the other machine is `mac`.
 
 Call this host `HOST` in the steps below.
 
 ## Steps
 
 1. Run `claude-sync status HOST --json`.
-2. Run the `next` command of every item in `parts.git` whose `state` is `behind`, whatever the exit code. These are fast-forward pulls and need no question.
+2. Run the `next` command of every item in `parts.git` whose `state` is `behind`, whatever the exit code. These are fast-forward pulls and need no question. If `next` is null, a name in it is not safe to send to a Windows shell: tell the user which repo to handle by hand.
 3. If the exit code is 3, read the `stopped` reasons in the JSON. Handle each reason:
    - `git`: show the user each repo in `parts.git` that needs a decision, one at a time, with a recommendation. Run only the git steps the user agrees to. For a repo the user wants to leave as it is, add `--skip-repo PATH`.
    - `app_open` or `session_open`: ask the user to quit the desktop app, or the CLI session, on the other machine.

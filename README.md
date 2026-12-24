@@ -6,7 +6,7 @@ The main user is Claude. You say "sync with the PC", and the `claude-sync` skill
 
 - PRD: https://claude.ai/code/artifact/fb6210c4-da47-473c-aef3-c2dadf763388
 - Build rules and the full merge rules: [docs/contract.md](docs/contract.md)
-- Status: phase 1 and phase 2 are done and run on real data.
+- Status: phase 1 and phase 2 are done and run on real data between the Mac and the Ubuntu PC. Windows support is new: its tests pass, but it has not run on a real Windows PC yet. See [Windows](#windows).
 
 ## Contents
 
@@ -19,6 +19,7 @@ The main user is Claude. You say "sync with the PC", and the `claude-sync` skill
 - [Safety](#safety)
 - [Backups, undo and the lock](#backups-undo-and-the-lock)
 - [Setup](#setup)
+- [Windows](#windows)
 - [Development](#development)
 - [Limits](#limits)
 
@@ -28,7 +29,7 @@ Ask Claude on either machine:
 
 > sync with the PC
 
-On the Ubuntu PC, say "sync with the Mac". The skill finds the other machine from `uname -s` (`Darwin` syncs with `ubuntu-pc`, `Linux` syncs with `mac`).
+On the PC, say "sync with the Mac". The skill finds the other machine: the PC syncs with `mac`, and the Mac syncs with `windows-pc` if `~/.ssh/config` has that host, else with `ubuntu-pc`.
 
 To run it yourself:
 
@@ -57,7 +58,7 @@ A sync is two-way. Each file goes in the direction of the change: a file changed
 Never synced:
 
 - `skills/synced` (the desktop app syncs it from claude.ai for each machine)
-- `scheduled-tasks.json` and `.DS_Store`
+- `scheduled-tasks.json`, `.DS_Store`, `desktop.ini` and `Thumbs.db`
 - secret files (see [Secrets](#secrets))
 - in `~/dev`: git repos (git syncs them), symlinks, and dependency or build folders (`node_modules`, `.venv`, `venv`, `__pycache__`, `dist`, `build`, `.next`, `.turbo`, `target`, `.worktrees`, `google-cloud-sdk`)
 
@@ -77,7 +78,7 @@ Parts sync data that is not a whole file.
 
 ### Paths between machines
 
-The machines have different home folders (`/Users/reynaldikindarto` and `/home/idkman`) and desktop data folders (`~/Library/Application Support/Claude` and `~/.config/Claude`). claude-sync compares files in a neutral form, where the home becomes `~` and the desktop folder becomes `{desktop}`. When it writes a file, it changes the path fields (for example the `cwd` of a transcript line) to the paths of the target machine.
+The machines have different home folders (for example `/Users/reynaldikindarto` and `/home/idkman`) and desktop data folders (`~/Library/Application Support/Claude` on the Mac, `~/.config/Claude` on Linux, `%APPDATA%\Claude` on Windows). claude-sync compares files in a neutral form, where the home becomes `~` and the desktop folder becomes `{desktop}`. When it writes a file, it changes the path fields (for example the `cwd` of a transcript line) to the paths of the target machine.
 
 A project folder name is made from its path, so the same project has different folder names on the two machines. claude-sync finds the matching folder through the `cwd` in the transcripts and writes the file into the correct folder on each machine.
 
@@ -115,7 +116,7 @@ claude-sync undo HOST [--json]
 claude-sync unlock HOST [--json]
 ```
 
-`HOST` is the SSH host of the other machine: `ubuntu-pc` from the Mac, `mac` from the Ubuntu PC.
+`HOST` is the SSH host of the other machine: `windows-pc` or `ubuntu-pc` from the Mac, `mac` from the PC.
 
 | Command | What it does |
 | --- | --- |
@@ -182,7 +183,7 @@ The token is the first 12 hex characters of a sha256 hash over all review lists.
 ## How a sync works
 
 1. Take a lock on both machines.
-2. Read the shared state (`~/.cache/claude-sync/state.json`, the same on both machines). It holds the hash of each file at the last sync.
+2. Read the shared state (`~/.cache/claude-sync/state.json`, the same on both machines). It holds the hash of each file at the last sync, and the home folders of the two machines. A state from a sync with another machine does not count, so a new machine never looks like a list of deletions.
 3. List the files on both machines. Hashes use the neutral form, so two copies that differ only in home paths are equal. The list reuses cached hashes, so a `status` takes about 5 seconds.
 4. Compare each file to the state (three-way merge):
    - Changed on one machine: copy it to the other.
@@ -206,7 +207,7 @@ A transcript that changed in the last 60 seconds is not overwritten, because a s
 
 ### Transport
 
-Each helper command runs as `python3 -c` on the other machine over SSH. The code is `model.py`, `paths.py`, `helper.py` and the `h_*.py` files, joined, compressed with zlib and base64-encoded. Nothing needs to be installed on the other machine for this, and it always runs the same code as the local copy. The helper must run on Python 3.9, because a non-interactive SSH login on the Mac gets `/usr/bin/python3` 3.9.6.
+Each helper command runs as `python3 -c` on the other machine over SSH. The code is `model.py`, `paths.py`, `helper.py` and the `h_*.py` files, joined, compressed with zlib and base64-encoded. It goes in on stdin, because `cmd.exe` on Windows cuts a command line at 8,191 characters. Nothing needs to be installed on the other machine for this, and it always runs the same code as the local copy. The helper must run on Python 3.9, because a non-interactive SSH login on the Mac gets `/usr/bin/python3` 3.9.6.
 
 ## Safety
 
@@ -239,7 +240,7 @@ The lock holds the pid and start time of the run. A run that finds a lock from a
 Requirements on both machines:
 
 - Python 3.12 or later for the CLI (both machines have 3.14). The other machine also needs a `python3` of 3.9 or later on its SSH PATH.
-- Key-based SSH in both directions, with the host key of the other machine in `known_hosts`. Here: `ssh ubuntu-pc` from the Mac and `ssh mac` from the Ubuntu PC, over Tailscale. On the Mac, turn on Remote Login.
+- Key-based SSH in both directions, with the host key of the other machine in `known_hosts`. Here: `ssh ubuntu-pc` or `ssh windows-pc` from the Mac and `ssh mac` from the PC, over Tailscale. On the Mac, turn on Remote Login. For a Windows PC, see [Windows](#windows).
 - Claude Code installed at `~/.local/bin/claude` (for the `update` and `plugins` parts).
 - A clone of this repo at `~/dev/claude-sync`.
 
@@ -258,6 +259,69 @@ The installer can run more than one time. It:
 
 To update the tool, run `git pull` in the repo on both machines. The links point into the repo, so no new install is needed.
 
+## Windows
+
+claude-sync runs on native Windows (not WSL). It needs:
+
+- Python 3.12 or later from python.org or winget, with the `py` launcher
+- Git for Windows (Git Bash runs the installer, and Claude Code uses it too)
+- Tailscale
+- OpenSSH Server
+
+### Turn on SSH
+
+Run steps 1, 2 and 4 on the Windows PC, in PowerShell as administrator.
+
+1. Install and start the SSH server:
+
+   ```powershell
+   Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+   Set-Service sshd -StartupType Automatic
+   Start-Service sshd
+   ```
+
+2. Allow the key of the Mac, only from the Tailscale address of the Mac. Put the output of `tailscale ip -4` on the Mac in place of `MAC_IP`, and the line from `~/.ssh/id_ed25519.pub` in place of `PUBLIC_KEY`. The address changes if the Mac changes its Tailscale account. An administrator account reads its keys from this file, not from `~/.ssh/authorized_keys`:
+
+   ```powershell
+   $keys = "$env:ProgramData\ssh\administrators_authorized_keys"
+   Add-Content -Encoding ascii $keys 'from="MAC_IP" PUBLIC_KEY'
+   icacls $keys /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F"
+   ```
+
+3. On the Mac, add the PC to `~/.ssh/config`, then run `ssh windows-pc` one time and accept the host key:
+
+   ```
+   Host windows-pc
+     HostName <Tailscale IP of the PC>
+     User <Windows user name>
+   ```
+
+4. After `ssh windows-pc` works, turn off password login. The line must be first in the file, because the first value wins:
+
+   ```powershell
+   $conf = "$env:ProgramData\ssh\sshd_config"
+   Set-Content -Encoding ascii $conf (@("PasswordAuthentication no") + (Get-Content $conf))
+   Restart-Service sshd
+   ```
+
+5. For the other direction, make a key on the PC with `ssh-keygen -t ed25519`. Add it to `~/.ssh/authorized_keys` on the Mac with the `from=` address of the PC, and add a `mac` host to `~/.ssh/config` on the PC.
+
+### Install
+
+Clone the repo to `~/dev/claude-sync` and run `install.sh` in Git Bash. It writes `claude-sync` and `claude-sync.cmd` to `~/.local/bin`, and links the skill with a folder junction, so it needs no administrator rights.
+
+If the installer says that long paths are off, turn them on in PowerShell as administrator:
+
+```powershell
+Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled 1
+```
+
+### What is different on Windows
+
+- A path in `settings.json` gets forward slashes (`C:/Users/...`), because hooks run in Git Bash.
+- A hook or MCP server that uses a Mac path outside your home folder (for example `/opt/homebrew/bin/node`) does not work on Windows. Check these in the `exec_config` list of the first sync.
+- The first sync deletes nothing. A file on one machine only is copied to the other.
+
 ## Development
 
 Standard library only. Run the tests:
@@ -266,7 +330,7 @@ Standard library only. Run the tests:
 python3 -m unittest discover -s tests
 ```
 
-The tests use temporary folders and fake machines. They never touch the real `~/.claude`, `~/.cache`, desktop data or `~/dev`, never run `ssh`, and never run the real `claude` binary. The `CLAUDE_SYNC_TEST_ROOTS` environment variable points the CLI at test folders.
+GitHub Actions runs the tests on Linux and on Windows for each push. The tests use temporary folders and fake machines. They never touch the real `~/.claude`, `~/.cache`, desktop data or `~/dev`, never run `ssh`, and never run the real `claude` binary. The `CLAUDE_SYNC_TEST_ROOTS` environment variable points the CLI at test folders.
 
 | File | Role |
 | --- | --- |
@@ -288,10 +352,11 @@ To add a part, see "Phase 2 parts" in [docs/contract.md](docs/contract.md). Add 
 
 ## Limits
 
-- Two machines only. The tool syncs "here" with one host.
+- One pair of machines for each run. The tool syncs "here" with one host. A Mac can sync with more than one PC, but two PCs with the same home path look like one machine.
 - Manual only. There is no background sync and no hook.
 - The desktop app must be closed on the other machine, and the app must restart to show new sessions and groups.
 - Transcripts and file-history can hold secrets that you typed or that a tool read. They sync as they are.
 - An edit that only changes the form of a home path (for example `/Users/reynaldikindarto/dev/x` to `~/dev/x`) has the same hash and does not sync.
 - In a transcript resolved by metadata only, the losing copy's extra metadata lines (for example a session rename) are dropped.
+- On Windows, a path over 260 characters needs long paths turned on, and a file whose name Windows does not allow (such as `a:b.md`) stays on its own machine.
 - `update` updates only the native CLI at `~/.local/bin/claude`. The desktop app updates its own copy of Claude Code.

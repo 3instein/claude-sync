@@ -7,7 +7,7 @@ import shutil
 import subprocess
 
 try:
-    from claude_sync.helper import COMMANDS
+    from claude_sync.helper import COMMANDS, native_claude
 except ImportError:  # inside the combined program COMMANDS already exists
     pass
 
@@ -77,22 +77,12 @@ def _valid_argv(argv):
     return False
 
 
-def _plugins_claude_bin(home):
-    # ponytail: the fake home's .local/bin is checked first, so a test's fake `claude`
-    # script always wins over a real one on PATH; real machines rarely have both.
-    # Named apart from helper._find_claude_bin: both land in one combined program's
-    # globals, and a same-named function here would replace that one there.
-    candidate = f"{home}/.local/bin/claude"
-    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-        return candidate
-    return shutil.which("claude")
-
-
 def cmd_plugins_run(args, stdin):
     argv = args.get("argv")
     if not isinstance(argv, list) or not _valid_argv(argv):
         raise ValueError(f"unsupported plugin command: {argv!r}")
-    claude_bin = _plugins_claude_bin(args["home"])
+    # ponytail: the given home first, so a test's fake `claude` always wins over a real one on PATH.
+    claude_bin = native_claude(args["home"]) or shutil.which("claude")
     if not claude_bin:
         return {"code": 1, "output": "claude binary not found"}
     try:

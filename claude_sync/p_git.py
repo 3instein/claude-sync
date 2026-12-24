@@ -2,6 +2,7 @@
 or a fast-forward pull. See docs/contract.md, the git row and the Git check table.
 apply() does nothing: the skill tells Claude to run each reported `next` command."""
 import json
+import re
 import shlex
 
 from claude_sync import paths
@@ -22,12 +23,19 @@ def _skipped(neutral_path, mh, mt, skip_repos):
     return any(c in candidates for c in skip_repos)
 
 
-def _next_cmd(cmd, side, host):
+def _next_cmd(argv, side, m):
     """rule: every value is shlex.quote-d; a command for the other machine is
-    `ssh HOST ` + shlex.quote("bash -ic " + shlex.quote(git command))."""
-    if side == "here":
+    `ssh HOST ` + shlex.quote("bash -ic " + shlex.quote(git command)). A Windows machine gets
+    the git command in double quotes, for cmd.exe or PowerShell. None when a value holds a
+    character that such a shell expands: a repo's origin must never run a command."""
+    cmd = " ".join(shlex.quote(a) for a in argv)
+    if side == "here":  # on Windows, Claude's shell is Git Bash, so the same quoting works
         return cmd
-    return f"ssh {host} " + shlex.quote("bash -ic " + shlex.quote(cmd))
+    if not paths.is_windows(m):
+        return f"ssh {m.name} " + shlex.quote("bash -ic " + shlex.quote(cmd))
+    if not all(re.fullmatch(r"[\w .:/\\@+~=,()-]+", a) for a in argv):
+        return None
+    return f"ssh {m.name} " + shlex.quote("git " + " ".join(f'"{a}"' for a in argv[1:]))
 
 
 def _warn_failures(rec, m, ctx):
@@ -53,11 +61,9 @@ def _classify(rec, side, m, ctx):
     if ahead and behind:
         return {"state": "diverged"}
     if ahead:
-        cmd = f"git -C {shlex.quote(rec['path'])} push"
-        return {"state": "ahead", "commits": ahead, "next": _next_cmd(cmd, side, m.name)}
+        return {"state": "ahead", "commits": ahead, "next": _next_cmd(["git", "-C", rec["path"], "push"], side, m)}
     if behind:
-        cmd = f"git -C {shlex.quote(rec['path'])} pull --ff-only"
-        return {"state": "behind", "next": _next_cmd(cmd, side, m.name)}
+        return {"state": "behind", "next": _next_cmd(["git", "-C", rec["path"], "pull", "--ff-only"], side, m)}
     return None  # clean
 
 
@@ -73,8 +79,7 @@ def _missing_repo_entry(neutral_path, here_rec, there_rec, mh, mt, ctx):
         ctx.result["warnings"].append(f"skipped: clone for {neutral_path}: origin looks unsafe ({origin!r})")
     elif origin:
         target = paths.localize(neutral_path, m_miss)
-        cmd = f"git clone -- {shlex.quote(origin)} {shlex.quote(target)}"
-        entry["next"] = _next_cmd(cmd, miss_side, m_miss.name)
+        entry["next"] = _next_cmd(["git", "clone", "--", origin, target], miss_side, m_miss)
     else:  # nothing can be cloned, so a stop could never clear: warn only, as for no remote
         ctx.result["warnings"].append(f"{neutral_path}: only on one machine, and it has no remote to clone")
     return entry, "next" in entry

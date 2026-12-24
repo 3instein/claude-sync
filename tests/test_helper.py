@@ -451,9 +451,6 @@ class UndoRequiresRunId(Base):
 
 
 class Runner(unittest.TestCase):
-    def test_program_fits_one_argument(self):
-        self.assertLess(len(remote.bootstrap().encode()), 90 * 1024)
-
     def test_info(self):
         info = json.loads(remote.Runner(None).call("info", {}))
         self.assertTrue({"hostname", "home", "desktop", "platform", "app_running", "cli_pids"} <= set(info))
@@ -463,10 +460,10 @@ class Runner(unittest.TestCase):
         py = "/usr/bin/python3"
         if not os.path.exists(py):
             self.skipTest("no /usr/bin/python3")
-        code = remote.bootstrap()
         with tempfile.TemporaryDirectory() as t:
             args = json.dumps({"home": t, "desktop": t + "/d", "folders": {}})
-            p = subprocess.run([py, "-c", code, "inventory", args], input=b"", capture_output=True,
+            p = subprocess.run([py, "-c", remote.BOOTSTRAP, "inventory"],
+                               input=f"{remote.program()}\n{args}\n".encode(), capture_output=True,
                                cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         self.assertEqual(p.returncode, 0, p.stderr.decode())
 

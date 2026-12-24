@@ -8,13 +8,13 @@ import io
 import json
 import os
 import secrets
-import subprocess
 import sys
 import tarfile
 import time
 import uuid
 
 from claude_sync import groups, merge, paths
+from claude_sync.helper import proc_start
 from claude_sync.model import Action, FileInfo, Machine
 from claude_sync.part import Ctx
 from claude_sync.remote import RemoteError, Runner
@@ -44,6 +44,7 @@ class Stop(Exception):
 
 def main(argv=None) -> int:
     a = parse(argv)
+    sys.stdout.reconfigure(encoding="utf-8")  # a pipe on Windows is cp1252, which fails on many file names
     try:
         try:
             return {"undo": undo, "unlock": unlock}.get(a.cmd, run)(a)
@@ -116,12 +117,12 @@ def run(a) -> int:
         state = newest_state(here, there, mh, mt)
         inv = inventories(side, state, result)
         opts = merge.Opts(here_host=mh.host, there_host=mt.host, now=int(time.time()),
-                          first_run_cutoff={mh.host: FIRST_RUN_CUTOFF.get(ih["platform"], 0),
-                                            mt.host: FIRST_RUN_CUTOFF.get(it["platform"], 0)},
+                          first_run_cutoff=first_run_cutoff(mh, mt, ih, it),
                           confirm=a.confirm, keep=tuple(a.keep))
         plan = merge.plan(state["files"], inv["here"], inv["there"], opts)
         drop_suspect_deletes(plan, inv["warned"], result)
         guard_dev(plan, inv, result)
+        drop_windows_names(plan, side, result)
         resolved = resolve_transcripts(plan, side)
         splits = sorted(k for k, (w, _, _) in resolved.items() if w == "split")
         if len(splits) > SPLIT_LIMIT:
@@ -209,14 +210,27 @@ def guard_dev(plan, inv, result):
                 dropped.add((a.to, a.key))
                 continue
         keep.append(a)
-    plan.actions = keep
-    # A dropped action leaves the review too, or its stop would come back on every run.
-    review = {r: [i for i in items if (i[0], i[1]) not in dropped] for r, items in plan.review.items()}
-    plan.review = {r: items for r, items in review.items() if items}
+    drop_actions(plan, dropped)
     dev_del = {(a.to, a.key) for a in keep if a.op == "delete" and a.key.startswith("dev/")}
     if dev_del:
         old = {tuple(i) for i in plan.review.get("deletions", [])}
         plan.review["deletions"] = sorted([list(i) for i in old | dev_del])
+
+
+def drop_actions(plan, dropped):
+    """Take actions, a set of (side, key), out of the plan and its review: a stop for an action
+    that never runs would come back on every run."""
+    plan.actions = [a for a in plan.actions if (a.to, a.key) not in dropped]
+    review = {r: [i for i in items if (i[0], i[1]) not in dropped] for r, items in plan.review.items()}
+    plan.review = {r: items for r, items in review.items() if items}
+
+
+def drop_windows_names(plan, side, result):
+    """A name such as "a:b.md" cannot exist on Windows, so that file stays on its own machine."""
+    dropped = {(a.to, a.key) for a in plan.actions
+               if a.op == "copy" and paths.is_windows(side[a.to][1]) and not paths.windows_ok(a.key)}
+    result["warnings"] += [f"note: not copied, the name is not allowed on Windows: {k}" for _, k in sorted(dropped)]
+    drop_actions(plan, dropped)
 
 
 def drop_suspect_deletes(plan, warned, result):
@@ -227,21 +241,13 @@ def drop_suspect_deletes(plan, warned, result):
     if not dropped:
         return
     result["warnings"].append(f"{len(dropped)} deletions not done: the other file list had warnings")
-    gone = {(a.to, a.key) for a in dropped}
-    plan.actions = [a for a in plan.actions if a not in dropped]
-    review = {r: [i for i in items if (i[0], i[1]) not in gone] for r, items in plan.review.items()}
-    plan.review = {r: items for r, items in review.items() if items}
+    drop_actions(plan, {(a.to, a.key) for a in dropped})
 
 
 # ---------- locks and state ----------
 
-def own_start() -> str:
-    return subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())],
-                          capture_output=True, text=True).stdout.strip()
-
-
 def take_locks(here, there, mh, mt, run_id):
-    lock = {"host": mh.host, "pid": os.getpid(), "start": own_start(), "run_id": run_id}
+    lock = {"host": mh.host, "pid": os.getpid(), "start": proc_start(os.getpid()), "run_id": run_id}
     by_host = {mh.host: (here, mh), mt.host: (there, mt)}
     locked = []
     try:
@@ -268,12 +274,25 @@ def take_locks(here, there, mh, mt, run_id):
     return locked
 
 
+def first_run_cutoff(mh, mt, ih, it) -> dict:
+    """The migration was between the Mac and the Ubuntu PC. On a first run with a Windows machine,
+    a file on one side only is new to the other side and never a deletion."""
+    if paths.is_windows(mh) or paths.is_windows(mt):
+        return {}
+    return {m.host: FIRST_RUN_CUTOFF.get(i["platform"], 0) for m, i in ((mh, ih), (mt, it))}
+
+
 def newest_state(here, there, mh, mt) -> dict:
+    """The last state of these two machines. A state from a sync with another machine would make
+    every file that the new machine lacks look deleted, so it does not count: a machine with no
+    state is new, and "homes" names the pair that wrote a state.
+    ponytail: two machines with the same home path look like one; use a machine id if that happens."""
+    homes = sorted((mh.home, mt.home))
     found = [call_json(r, "state_read", roots(m))["state"] for r, m in ((here, mh), (there, mt))]
-    found = [s for s in found if s]
-    if not found:
-        return {"version": 1, "run_id": "", "files": {}, "folders": {}, "base": {}}
-    return max(found, key=lambda s: s.get("run_id", ""))
+    valid = [s for s in found if s and s.get("homes", homes) == homes] if all(found) else []
+    if not valid:
+        return {"version": 1, "run_id": "", "homes": homes, "files": {}, "folders": {}, "base": {}}
+    return {**max(valid, key=lambda s: s.get("run_id", "")), "homes": homes}
 
 
 def inventories(side, state, result) -> dict:
@@ -330,7 +349,7 @@ def remap_slugs(files: dict, m: Machine, known: set) -> dict:
     for k, v in files.items():
         if k.startswith("cli/projects/["):
             local = paths.key_to_path(k, m)
-            rel = os.path.relpath(local, f"{m.home}/.claude")
+            rel = local[len(f"{m.home}/.claude/"):]
             folder = rel.split("/")[1]
             if folder in by_folder:
                 k = paths.key_for("cli", rel, m, by_folder[folder]) or k
@@ -370,7 +389,7 @@ def next_state(old, inv, mh, mt, run_id, result) -> dict:
     folders = {**old.get("folders", {}), mh.host: inv["folders_here"], mt.host: inv["folders_there"]}
     groups_base = result.pop("_groups_base", old.get("groups_base", {}))
     parts_state = {**old.get("parts", {}), **result.pop("_parts_state", {})}
-    return {"version": 1, "run_id": run_id, "files": files, "folders": folders, "base": base,
+    return {"version": 1, "run_id": run_id, "homes": old["homes"], "files": files, "folders": folders, "base": base,
             "groups_base": groups_base, "parts": parts_state}
 
 

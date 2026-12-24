@@ -1,4 +1,5 @@
 """Runs on each machine, local or over SSH as one program with paths.py. See docs/contract.md."""
+import glob
 import hashlib
 import io
 import json
@@ -57,6 +58,18 @@ def _atomic_write(path, data, mtime=None, mode=0o600):
         raise
 
 
+def is_link(path):
+    """A symlink, or a Windows junction (Python 3.12 or later knows those)."""
+    return os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path)
+
+
+def _powershell(script):
+    """stdout of a PowerShell command, "" when it fails."""
+    res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                         capture_output=True, encoding="utf-8", errors="replace")
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
 def _exec_mode(bits):
     # rule 6: any execute bit on the source means the copy is written 700, else 600.
     return 0o700 if bits & 0o111 else 0o600
@@ -102,13 +115,15 @@ def _full_line_size(path, size):
 
 # --- info -----------------------------------------------------------------------------
 
+def native_claude(home):
+    """The native install of Claude Code under home, or None."""
+    path = os.path.join(home, ".local", "bin", "claude.exe" if os.name == "nt" else "claude")
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
 def _find_claude_bin():
-    found = shutil.which("claude")
-    if found:
-        return found
     # a non-interactive ssh shell has a short PATH, so also look in the usual install spot
-    candidate = os.path.expanduser("~/.local/bin/claude")
-    return candidate if os.path.isfile(candidate) and os.access(candidate, os.X_OK) else None
+    return shutil.which("claude") or native_claude(os.path.expanduser("~"))
 
 
 def _pgrep(pattern, exact):
@@ -121,11 +136,47 @@ def _pgrep(pattern, exact):
     return [int(p) for p in res.stdout.split()]
 
 
+def split_windows_claude(procs):
+    """(app is running, CLI pids). The desktop app and the CLI are both claude.exe on Windows, so
+    only the folder tells them apart. A process with a hidden path counts as the app: that stops
+    the sync instead of writing under a running app."""
+    app, cli = False, []
+    for p in procs:
+        path = (p.get("ExecutablePath") or "").lower()
+        if not path or "\\anthropicclaude\\" in path or "\\windowsapps\\" in path:
+            app = True
+        else:
+            cli.append(p["ProcessId"])
+    return app, cli
+
+
+def _windows_claude():
+    out = _powershell("ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\""
+                      " | Select-Object ProcessId,ExecutablePath)")
+    if not out:
+        raise RuntimeError("could not list the Claude processes")  # never read a failure as "not running"
+    return split_windows_claude(json.loads(out))
+
+
+def _windows_desktop(home):
+    """New builds of the app keep their data in Claude-Data, older ones in the package folder or AppData."""
+    roaming = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+    local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+    default = os.path.join(roaming, "Claude")
+    found = glob.glob(os.path.join(local, "Claude-Data", "claude_*"))
+    found += glob.glob(os.path.join(local, "Packages", "Claude_*", "LocalCache", "Roaming", "Claude"))
+    used = [d for d in [default, *found] if os.path.isdir(os.path.join(d, "claude-code-sessions"))]
+    return max(used, key=lambda d: os.path.getmtime(os.path.join(d, "claude-code-sessions"))) if used else default
+
+
 def cmd_info(args, stdin):
     home = os.path.expanduser("~")
     system = platform.system()
-    desktop = (f"{home}/Library/Application Support/Claude" if system == "Darwin"
-               else f"{home}/.config/Claude")
+    if system == "Windows":
+        desktop = _windows_desktop(home)
+    else:
+        desktop = (f"{home}/Library/Application Support/Claude" if system == "Darwin"
+                   else f"{home}/.config/Claude")
     claude_bin = _find_claude_bin()
     version = None
     if claude_bin:
@@ -134,11 +185,12 @@ def cmd_info(args, stdin):
             version = out.stdout.strip() or None
         except Exception:
             version = None
-    if system == "Darwin":
-        app_running = bool(_pgrep("Claude", exact=True))
+    if system == "Windows":
+        app_running, cli_pids = _windows_claude()
     else:
-        app_running = bool(_pgrep("/usr/lib/claude-desktop/claude-desktop", exact=False))
-    cli_pids = [p for p in _pgrep("claude", exact=True) if p != os.getpid()]
+        app_running = bool(_pgrep("Claude", exact=True) if system == "Darwin"
+                           else _pgrep("/usr/lib/claude-desktop/claude-desktop", exact=False))
+        cli_pids = [p for p in _pgrep("claude", exact=True) if p != os.getpid()]
     return {
         "hostname": socket.gethostname(),
         "home": home,
@@ -158,7 +210,7 @@ def _walk_root(base_dir, items, root, warnings):
     symlinked item, an unreadable folder, or an os.walk error is (rule 7)."""
     for item in items:
         top = os.path.join(base_dir, item)
-        if os.path.islink(top):
+        if is_link(top):
             warnings.append(f"{root}/{item} is a symlink, skipped")
             continue
         if not os.path.exists(top):
@@ -176,7 +228,7 @@ def _walk_root(base_dir, items, root, warnings):
 
         for dirpath, dirnames, filenames in os.walk(top, onerror=onerror):
             dirnames[:] = [d for d in dirnames
-                           if d not in SKIP_NAMES and not os.path.islink(os.path.join(dirpath, d))
+                           if d not in SKIP_NAMES and not is_link(os.path.join(dirpath, d))
                            and os.path.relpath(os.path.join(dirpath, d), base_dir).replace(os.sep, "/")
                            not in SKIP_PATHS]
             for fn in filenames:
@@ -202,7 +254,7 @@ def _walk_dev(m, warnings, dev_repos):
     top = os.path.join(m.home, "dev")
     if not os.path.exists(top):
         return
-    if os.path.islink(top):
+    if is_link(top):
         warnings.append("dev is a symlink, skipped")
         return
     if not os.access(top, os.R_OK | os.X_OK):
@@ -213,7 +265,7 @@ def _walk_dev(m, warnings, dev_repos):
         warnings.append(f"error walking dev: {exc}")
 
     for dirpath, dirnames, filenames in os.walk(top, onerror=onerror):
-        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+        dirnames[:] = [d for d in dirnames if not is_link(os.path.join(dirpath, d))]
         if _is_repo(dirpath):
             dev_repos.append(neutral(dirpath, m))
             settings = os.path.join(dirpath, ".claude", "settings.local.json")
@@ -252,14 +304,14 @@ def _folder_cwd(folder_dir, folder, given_folders, m):
     except OSError:
         names = []
     known = given_folders.get(folder)
-    if known and folder_name(localize(known, m)) == folder:  # the state's cwd keeps the key stable
+    if known and same_folder(folder_name(localize(known, m)), folder, m):  # the state's cwd keeps the key stable
         return localize(known, m), known
     for full in (False, True):  # the first 1 MB of each file first, whole files only if needed
         for name in names:
             with open(os.path.join(folder_dir, name), "rb") as fh:
                 data = fh.read() if full else fh.read(1 << 20)
             for cwd in _cwds(data):
-                if folder_name(cwd) == folder:
+                if same_folder(folder_name(cwd), folder, m):
                     return cwd, neutral(cwd, m)
     neutral_cwd = given_folders.get(folder)
     if neutral_cwd:
@@ -422,6 +474,10 @@ def cmd_apply(args, stdin):
                 if key in expect and _expect_mismatch(target, expect[key], key):  # rule 5
                     skipped.append(key)
                     continue
+                if is_windows(src) and not is_windows(dst):
+                    # Windows has no execute bit: keep the one the file has here, and give one to a new script.
+                    old = os.stat(target).st_mode if os.path.exists(target) else 0o100 * data.startswith(b"#!")
+                    mode = _exec_mode(old)
                 localized = localize_bytes(key, data, src, dst)
                 _backup(target, key, backup_dir, root, manifest)
                 _atomic_write(target, localized, mtime=member.mtime, mode=mode)
@@ -552,14 +608,18 @@ def cmd_state_write(args, stdin):
     return {"state": json.loads(stdin)}
 
 
+def proc_start(pid):
+    """When the process started, "" when it does not run. With the pid, it names one process.
+    No os.kill(pid, 0) here: on Windows that sends Ctrl+C instead of testing the pid."""
+    if os.name == "nt":
+        return _powershell(f"(Get-Process -Id {int(pid)}).StartTime.ToFileTimeUtc()")
+    res = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True)
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
 def cmd_proc_alive(args, stdin):
-    pid = args["pid"]
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return {"alive": False}
-    res = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
-    return {"alive": res.returncode == 0 and res.stdout.strip() == args["start"]}
+    start = proc_start(args["pid"])
+    return {"alive": start != "" and start == args["start"]}
 
 
 COMMANDS = {
@@ -580,7 +640,7 @@ COMMANDS = {
 
 
 def main(argv: list) -> int:
-    """argv = [command, json args]. Writes the result to stdout."""
+    """argv = [command, json args], and the bulk input is the rest of stdin. Writes the result to stdout."""
     command = argv[0]
     args = json.loads(argv[1]) if len(argv) > 1 and argv[1] else {}
     stdin = sys.stdin.buffer.read()

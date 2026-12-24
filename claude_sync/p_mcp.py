@@ -2,10 +2,10 @@
 of ~/.claude.json. See docs/contract.md, Phase 2 parts, mcp, and Phase 2 fix round, 6."""
 import hashlib
 import json
-import os
 import re
 
 from claude_sync.model import HOME_TOKEN, DESKTOP_TOKEN
+from claude_sync.paths import is_abs
 
 NAME = "mcp"
 
@@ -21,7 +21,7 @@ QUERY_SECRET_RE = re.compile(r"[?&](token|key|secret)=[^&\s]+", re.IGNORECASE)
 
 
 def _looks_like_path(v):
-    return isinstance(v, str) and (v.startswith("/") or v.startswith("~"))
+    return isinstance(v, str) and (is_abs(v) or v.startswith("~"))
 
 
 def _value_leaks_secret(v):
@@ -62,12 +62,15 @@ def _is_abs_like(cmd):
     """An OS-absolute command, or its neutral ~/... or {desktop}/... form."""
     if not isinstance(cmd, str):
         return False
-    return (os.path.isabs(cmd) or cmd in (HOME_TOKEN, DESKTOP_TOKEN)
+    return (is_abs(cmd) or cmd in (HOME_TOKEN, DESKTOP_TOKEN)
             or cmd.startswith(HOME_TOKEN + "/") or cmd.startswith(DESKTOP_TOKEN + "/"))
 
 
 def _basename_if_abs(cmd):
-    return cmd.rsplit("/", 1)[-1] if _is_abs_like(cmd) else cmd
+    if not _is_abs_like(cmd):
+        return cmd
+    # C:\\nodejs\\npx.cmd on Windows is the same command as /opt/homebrew/bin/npx on the Mac.
+    return re.sub(r"\.(exe|cmd|bat)$", "", cmd.replace("\\", "/").rsplit("/", 1)[-1], flags=re.IGNORECASE)
 
 
 def _for_merge(server):
@@ -129,13 +132,14 @@ def _plan_projects(local_projects, merged, r, m, side):
     project's folder exists on this side. h_mcp updates just those project keys."""
     from claude_sync import cli, paths
     updates, review, written = {}, [], {}
+    spelled = {paths.neutral(p, m): p for p in local_projects}  # Windows can hold C:/x where localize gives C:\\x
     names = set(paths.neutral(p, m) for p in local_projects) | set(merged)
     to_check = sorted({paths.localize(n, m) for n in names if n in merged})
     exists = cli.call_json(r, "which", {**cli.roots(m), "dirs": to_check})["dirs"] if to_check else {}
     for npath in sorted(names):
-        local_path = paths.localize(npath, m)
-        if npath in merged and not exists.get(local_path):
+        if npath in merged and not exists.get(paths.localize(npath, m)):
             continue  # only write a project to a side where its folder exists
+        local_path = spelled.get(npath) or paths.localize(npath, m)
         new_val = merged.get(npath, {})
         if new_val != local_projects.get(local_path, {}):
             updates[local_path] = new_val

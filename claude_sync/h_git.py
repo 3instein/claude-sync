@@ -7,12 +7,22 @@ import signal
 import subprocess
 
 try:
-    from claude_sync.helper import COMMANDS
+    from claude_sync.helper import COMMANDS, is_link
 except ImportError:  # inside the combined program COMMANDS already exists
     pass
 
 FETCH_TIMEOUT = 30
 GIT_TIMEOUT = 10
+
+
+def _kill_tree(pid):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        return
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGKILL)
+    except OSError:
+        pass
 
 
 def _run_git(argv, timeout, use_bash_ic=False):
@@ -22,19 +32,19 @@ def _run_git(argv, timeout, use_bash_ic=False):
     immediate child. Returns (returncode, stdout, stderr); returncode is None on a timeout
     or a launch failure, and stderr then holds "timed out" or the launch exception."""
     cmd = ["bash", "-ic", " ".join(shlex.quote(c) for c in argv)] if use_bash_ic else argv
+    env = None
+    if os.name == "nt":  # no new session there, so tell git and its credential window not to ask
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                start_new_session=True)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                                errors="replace", start_new_session=True, env=env)
     except Exception as e:
         return None, "", str(e)
     try:
         out, err = proc.communicate(timeout=timeout)
         return proc.returncode, out, err
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except OSError:
-            pass
+        _kill_tree(proc.pid)
         try:  # a child outside the group (a credential daemon) can keep the pipes open
             proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
@@ -97,7 +107,7 @@ def _find_repos(dev_dir):
     repos = []
     for name in sorted(os.listdir(dev_dir)):
         top = os.path.join(dev_dir, name)
-        if not os.path.isdir(top) or os.path.islink(top):
+        if not os.path.isdir(top) or is_link(top):
             continue
         if os.path.isdir(os.path.join(top, ".git")):
             repos.append(top)
@@ -108,7 +118,7 @@ def _find_repos(dev_dir):
             continue
         for cname in children:
             sub = os.path.join(top, cname)
-            if os.path.isdir(sub) and not os.path.islink(sub) and os.path.isdir(os.path.join(sub, ".git")):
+            if os.path.isdir(sub) and not is_link(sub) and os.path.isdir(os.path.join(sub, ".git")):
                 repos.append(sub)
     return repos
 
@@ -123,7 +133,7 @@ def _find_worktrees(repo_path):
     listed = [line[len("worktree "):] for line in out.splitlines() if line.startswith("worktree ")]
     real_repo = os.path.realpath(repo_path)
     out_paths = []
-    for p in listed:
+    for p in map(os.path.normpath, listed):  # git writes C:/x on Windows
         if os.path.realpath(p) == real_repo:
             continue  # the main worktree itself
         if p.startswith(real_repo + os.sep):

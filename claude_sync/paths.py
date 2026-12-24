@@ -42,31 +42,84 @@ def folder_name(cwd: str) -> str:
     return slug
 
 
+# ---- Windows ----
+
+def is_windows(m: "Machine") -> bool:
+    """The home folder tells: C:\\Users\\r. So each side knows the other side's path rules."""
+    return re.match(r"[A-Za-z]:[\\/]", m.home) is not None
+
+
+def is_abs(path: str) -> bool:
+    """Absolute on any machine, whichever one runs this."""
+    return path.startswith("/") or re.match(r"[A-Za-z]:[\\/]", path) is not None
+
+
+def _win_slashes(path: str) -> str:
+    """C:\\x, C:/x and Git Bash's /c/x name one folder: give all of them the C:/x form."""
+    return re.sub(r"^/([A-Za-z])/", r"\1:/", path.replace("\\", "/"))
+
+
+def same_folder(a: str, b: str, m: "Machine") -> bool:
+    return a.lower() == b.lower() if is_windows(m) else a == b
+
+
+_WIN_RESERVED = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)", re.IGNORECASE)
+
+
+def windows_ok(key: str) -> bool:
+    """False when a file name in key cannot exist on Windows. ":" and "\\" matter most: they
+    would write a hidden data stream or another folder instead of failing."""
+    rest = key.split("/", 1)[-1]
+    if key.startswith("cli/projects/"):
+        rest = _split_token(key[len("cli/projects/"):])[1]  # the token becomes a slug, which is safe
+    return not any(re.search(r'[<>:"|?*\\\x00-\x1f]', s) or s.endswith((".", " ")) or _WIN_RESERVED.match(s)
+                   for s in rest.split("/"))
+
+
 # ---- neutral paths ----
+
+def _tail(path: str, prefix: str, win: bool) -> "str | None":
+    """What follows prefix in path ("" or "/..."), or None when path is not under it."""
+    if win:
+        path, prefix = _win_slashes(path), _win_slashes(prefix)
+    head, tail = path[:len(prefix)], path[len(prefix):]
+    same = head.lower() == prefix.lower() if win else head == prefix
+    return tail if same and tail[:1] in ("", "/") else None
+
 
 def neutral(path: str, m: "Machine") -> str:
     """Absolute path on m to neutral form. Paths outside home stay the same."""
-    if path == m.desktop or path.startswith(m.desktop + "/"):
-        return DESKTOP_TOKEN + path[len(m.desktop):]
-    if path == m.home or path.startswith(m.home + "/"):
-        return HOME_TOKEN + path[len(m.home):]
+    for prefix, token in ((m.desktop, DESKTOP_TOKEN), (m.home, HOME_TOKEN)):
+        tail = _tail(path, prefix, is_windows(m))
+        if tail is not None:
+            return token + tail
     return path
 
 
 def localize(npath: str, m: "Machine") -> str:
     """Neutral path to an absolute path on m."""
-    if npath == DESKTOP_TOKEN or npath.startswith(DESKTOP_TOKEN + "/"):
-        return m.desktop + npath[len(DESKTOP_TOKEN):]
-    if npath == HOME_TOKEN or npath.startswith(HOME_TOKEN + "/"):
-        return m.home + npath[len(HOME_TOKEN):]
+    for token, prefix in ((DESKTOP_TOKEN, m.desktop), (HOME_TOKEN, m.home)):
+        tail = _tail(npath, token, False)
+        if tail is not None:
+            return prefix + (tail.replace("/", "\\") if is_windows(m) else tail)
     return npath
+
+
+def _neutral_file(path: str, m: "Machine") -> str:
+    """neutral() for a field that is always a file path, so a relative one changes too."""
+    return path.replace("\\", "/") if is_windows(m) and not is_abs(path) else neutral(path, m)
+
+
+def _localize_file(npath: str, m: "Machine") -> str:
+    relative = not is_abs(npath) and npath[:1] != HOME_TOKEN and not npath.startswith(DESKTOP_TOKEN)
+    return npath.replace("/", "\\") if is_windows(m) and relative else localize(npath, m)
 
 
 # ---- slug form of the prefixes, for the "[...]" key when cwd is unknown ----
 
 def _neutral_slug(folder: str, m: "Machine") -> str:
     for prefix, token in ((_slug(m.desktop), DESKTOP_TOKEN), (_slug(m.home), HOME_TOKEN)):
-        if folder == prefix or folder.startswith(prefix + "-"):
+        if same_folder(folder[:len(prefix)], prefix, m) and folder[len(prefix):][:1] in ("", "-"):
             return token + folder[len(prefix):]
     return folder
 
@@ -150,6 +203,8 @@ def key_to_path(key: str, m: "Machine") -> str:
     """Absolute path on m for key."""
     if not safe_key(key):
         raise ValueError(f"unsafe key: {key}")
+    if is_windows(m) and not windows_ok(key):
+        raise ValueError(f"name not allowed on Windows: {key}")
     root, rest = key.split("/", 1)
     if root == "cli":
         base = m.home + "/.claude"
@@ -221,8 +276,9 @@ def transcript_cwd(data: bytes) -> str | None:
 
 # ---- transcript line fields ----
 
-def _map_transcript_fields(obj: dict, fn):
-    """Apply fn to every path field in one transcript line. Returns (new_obj, found)."""
+def _map_transcript_fields(obj: dict, fn, file_fn):
+    """Apply fn to every folder field in one transcript line, and file_fn to every field that
+    names a tracked file (which can be relative). Returns (new_obj, found)."""
     obj = dict(obj)
     found = False
 
@@ -260,7 +316,7 @@ def _map_transcript_fields(obj: dict, fn):
         found = True
 
     if isinstance(obj.get("trackingPath"), str):
-        obj["trackingPath"] = fn(obj["trackingPath"])
+        obj["trackingPath"] = file_fn(obj["trackingPath"])
         found = True
 
     backup = obj.get("backup")
@@ -274,7 +330,7 @@ def _map_transcript_fields(obj: dict, fn):
     if isinstance(snap_top, dict) and isinstance(snap_top.get("trackedFileBackups"), dict):
         new_tfb = {}
         for k, v in snap_top["trackedFileBackups"].items():
-            new_k = fn(k) if k.startswith("/") else k
+            new_k = file_fn(k)
             if isinstance(v, dict) and isinstance(v.get("realParentDir"), str):
                 v = dict(v)
                 v["realParentDir"] = fn(v["realParentDir"])
@@ -287,7 +343,7 @@ def _map_transcript_fields(obj: dict, fn):
     return obj, found
 
 
-def _rewrite_transcript(data: bytes, fn) -> bytes:
+def _rewrite_transcript(data: bytes, fn, file_fn) -> bytes:
     """Re-serialize each transcript line whose path fields fn touches; keep other lines' bytes.
 
     For .jsonl input, data may lack a final newline (a partial last line); that line
@@ -311,7 +367,7 @@ def _rewrite_transcript(data: bytes, fn) -> bytes:
         if not isinstance(obj, dict):
             out.append(raw)
             continue
-        new_obj, found = _map_transcript_fields(obj, fn)
+        new_obj, found = _map_transcript_fields(obj, fn, file_fn)
         out.append(json.dumps(new_obj, ensure_ascii=False, separators=(",", ":")) if found else raw)
     result = "\n".join(out)
     if trailing:
@@ -339,17 +395,30 @@ def _scan_replace(text: str, old: str, new: str) -> str:
     if not old:
         return text
     # Both ends at a boundary: "/Users/r" must not match inside "/x/Users/r" or "/Users/r2".
-    return re.sub(r"(?<![\w.~/-])" + re.escape(old) + r"(?=/|\Z|[^\w.-])", new, text)
+    return re.sub(r"(?<![\w.~/-])" + re.escape(old) + r"(?=/|\Z|[^\w.-])", lambda _: new, text)
+
+
+def _win_text(text: str, prefix: str, token: str) -> str:
+    """Every spelling of prefix (C:\\x, C:/x, /c/x, any case) to token, and the rest of that path to "/"."""
+    drive, *names = re.split(r"[\\/]+", prefix)
+    body = r"[\\/]+".join(re.escape(n) for n in names)
+    pattern = (rf"(?<![\w.~/-])(?:{drive}[\\/]+|/{drive[0]}/){body}(?=[\\/]|\Z|[^\w.-])"
+               r"""((?:[\\/]+[^\s"'\\/<>|:*?,;()]*)*)""")
+    return re.sub(pattern, lambda g: token + g.group(1).replace("\\", "/"), text, flags=re.IGNORECASE)
 
 
 def _neutral_text(text: str, m: "Machine") -> str:
+    if is_windows(m):
+        return _win_text(_win_text(text, m.desktop, DESKTOP_TOKEN), m.home, HOME_TOKEN)
     text = _scan_replace(text, m.desktop, DESKTOP_TOKEN)
     return _scan_replace(text, m.home, HOME_TOKEN)
 
 
 def _localize_text(text: str, m: "Machine") -> str:
-    text = _scan_replace(text, DESKTOP_TOKEN, m.desktop)
-    return _scan_replace(text, HOME_TOKEN, m.home)
+    # On Windows, hooks run in Git Bash, which drops "\\". C:/x works there and in cmd.exe.
+    desktop, home = (p.replace("\\", "/") if is_windows(m) else p for p in (m.desktop, m.home))
+    text = _scan_replace(text, DESKTOP_TOKEN, desktop)
+    return _scan_replace(text, HOME_TOKEN, home)
 
 
 def _map_settings(obj, fn):
@@ -390,7 +459,7 @@ def normalize_bytes(key: str, data: bytes, m: "Machine", prefixes=()) -> bytes:
     if kind == "raw":
         result = data
     elif kind == "transcript":
-        result = _rewrite_transcript(data, lambda p: neutral(p, m))
+        result = _rewrite_transcript(data, lambda p: neutral(p, m), lambda p: _neutral_file(p, m))
     else:
         obj = json.loads(data)
         if kind == "session":
@@ -409,7 +478,8 @@ def localize_bytes(key: str, data: bytes, src: "Machine", dst: "Machine") -> byt
     if kind == "raw":
         return data
     if kind == "transcript":
-        return _rewrite_transcript(data, lambda p: localize(neutral(p, src), dst))
+        return _rewrite_transcript(data, lambda p: localize(neutral(p, src), dst),
+                                   lambda p: _localize_file(_neutral_file(p, src), dst))
     if kind == "session":
         obj = _map_session(json.loads(data), lambda p: localize(neutral(p, src), dst))
         return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

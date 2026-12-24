@@ -16,6 +16,10 @@ def _scan(r, m):
 def _scp(host, npath, mh, mt, pull):
     """scp command for one neutral path: pull copies there's copy to here, else the reverse."""
     here_path, there_path = paths.localize(npath, mh), paths.localize(npath, mt)
+    if paths.is_windows(mt) and npath.startswith("~/"):
+        there_path = npath[2:]  # scp starts in the home folder, and a drive letter is not portable there
+    if paths.is_windows(mh):  # scp reads "C:" as a host name; Git Bash has /c/ for the drive
+        here_path = "/" + here_path[0].lower() + here_path[2:].replace("\\", "/")
     remote = f"{host}:{shlex.quote(there_path)}"
     local = shlex.quote(here_path)
     return f"scp {remote} {local}" if pull else f"scp {local} {remote}"

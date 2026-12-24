@@ -228,3 +228,19 @@ A part is a module `claude_sync/p_<name>.py` with `NAME`, `plan(ctx)` and `apply
 ## The update part (added 2026-09-28)
 
 `p_update.py` with `h_update.py`: on a real sync, `apply` runs `claude update` on both machines with the native install at `<home>/.local/bin/claude` (never a `claude` from elsewhere on PATH, so a test can never update the real binary), and reports each machine's version before and after in `result["parts"]["update"]`. `status` only reports the versions and returns no plan, so it never counts as out of sync. A machine without that binary gets a `note:` warning; a failed update gets an `error:` warning. When both machines end on the same version, the start-of-run "versions differ" warning is removed. The desktop app's own copy of Claude Code is not touched.
+
+## Windows (added 2026-12-24)
+
+Native Windows is one of the two machines. These rules replace the earlier text where they differ.
+
+1. **Which rules apply.** `paths.is_windows(m)` is true when `m.home` starts with a drive letter. So each side knows the path rules of the other side. Code that runs a system tool uses `os.name == "nt"` instead.
+2. **Path fields.** `neutral` accepts `C:\x`, `C:/x` and `/c/x`, in any case, and gives `/` separators. `localize` gives `\` separators. A relative path changes its separators only in the fields that always name a tracked file (`trackingPath` and the keys of `trackedFileBackups`).
+3. **Text in settings.** A path written into `settings.json` on Windows gets the form `C:/x`, because hooks run in Git Bash, which drops `\`.
+4. **Names.** `paths.windows_ok(key)` is false for a name that Windows cannot hold (`< > : " | ? * \`, a control character, a last `.` or space, or a reserved name such as `con`). The cli does not copy such a file and gives a `note:` warning. `key_to_path` refuses it, because `:` would write a hidden data stream and `\` could leave the root.
+5. **Transport.** The program is the first line of stdin, the JSON args are the second line, and the bulk input follows. `cmd.exe` cuts a command line at 8191 characters. `info` tries `python3`, `py -3` and `python`, and the run keeps the first one that works.
+6. **State of a pair.** The state holds `homes`, the sorted home folders of the two machines. A state counts only when both machines have a state and its `homes` are these two. Without this rule, each file that a new machine lacks looks deleted there and is deleted here. The first-run cutoff (rule 5 of Merge) does not apply to a Windows machine, so its first run deletes nothing.
+7. **Processes.** The desktop app and the CLI are both `claude.exe`. The app is the one under `AnthropicClaude` or `WindowsApps`. A process with a hidden path counts as the app. A failure to list processes is an error, never "not running". `os.kill(pid, 0)` is not allowed: on Windows it sends Ctrl+C.
+8. **Desktop folder.** `%LOCALAPPDATA%\Claude-Data\claude_*` (seen in app 19.56994.1), the package folder of the Store build, or `%APPDATA%\Claude`. The one with the newest `claude-code-sessions` is used.
+9. **Execute bit.** Windows has none. A file from Windows keeps the bit that it has on the target, and a new file gets one when it starts with `#!`.
+10. **Commands for a Windows machine.** A `next` git command for it has each value in double quotes. It is `null` when a value holds a character that `cmd.exe` or PowerShell expands.
+11. **MCP commands.** The base name has no `.exe`, `.cmd` or `.bat`, so `C:\nodejs\npx.cmd` and `/opt/homebrew/bin/npx` are the same command.

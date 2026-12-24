@@ -4,7 +4,7 @@ import hashlib
 import os
 
 try:
-    from claude_sync.helper import COMMANDS
+    from claude_sync.helper import COMMANDS, is_link
     from claude_sync.model import Machine, CLI_ITEMS, SKIP_PATHS, DEV_SKIP_DIRS
     from claude_sync.paths import is_secret, neutral
 except ImportError:  # inside the combined helper program
@@ -16,11 +16,11 @@ def _dev_secret_files(home):
     symlinks excluded. Unlike the normal dev walk, this does not skip git repos: a
     secret checked into a repo by mistake is exactly what this report is for."""
     top = os.path.join(home, "dev")
-    if not os.path.exists(top) or os.path.islink(top):
+    if not os.path.exists(top) or is_link(top):
         return
     for dirpath, dirnames, filenames in os.walk(top):
         dirnames[:] = [d for d in dirnames if d not in DEV_SKIP_DIRS and d != ".git"
-                       and not os.path.islink(os.path.join(dirpath, d))]
+                       and not is_link(os.path.join(dirpath, d))]
         for fn in filenames:
             full = os.path.join(dirpath, fn)
             if not os.path.islink(full) and is_secret(fn):
@@ -32,7 +32,7 @@ def _claude_secret_files(home):
     base = os.path.join(home, ".claude")
     for item in CLI_ITEMS:
         top = os.path.join(base, item)
-        if os.path.islink(top) or not os.path.exists(top):
+        if is_link(top) or not os.path.exists(top):
             continue
         if os.path.isfile(top):
             if is_secret(item):
@@ -40,7 +40,7 @@ def _claude_secret_files(home):
             continue
         for dirpath, dirnames, filenames in os.walk(top):
             dirnames[:] = [d for d in dirnames
-                           if not os.path.islink(os.path.join(dirpath, d))
+                           if not is_link(os.path.join(dirpath, d))
                            and os.path.relpath(os.path.join(dirpath, d), base).replace(os.sep, "/")
                            not in SKIP_PATHS]
             for fn in filenames:
