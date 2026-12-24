@@ -8,6 +8,8 @@ import tempfile
 import time
 import unittest
 
+norm = os.path.normpath
+EXE = ".cmd" if os.name == "nt" else ""  # Windows finds a command by its extension
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -15,8 +17,8 @@ class McpPart(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
-        self.m = {"home": f"{t}/mac", "desktop": f"{t}/mac/Library/Application Support/Claude"}
-        self.u = {"home": f"{t}/ubu", "desktop": f"{t}/ubu/.config/Claude"}
+        self.m = {"home": norm(f"{t}/mac"), "desktop": norm(f"{t}/mac/Library/Application Support/Claude")}
+        self.u = {"home": norm(f"{t}/ubu"), "desktop": norm(f"{t}/ubu/.config/Claude")}
         common = {"platform": "Test", "app_running": False, "cli_pids": [], "claude_version": "x"}
         self.env = {**os.environ, "CLAUDE_SYNC_TEST_ROOTS": json.dumps({
             "here": {**self.m, **common, "hostname": "mac"},
@@ -46,13 +48,14 @@ class McpPart(unittest.TestCase):
             return json.load(f)
 
     def make_exe(self, path):
+        path += EXE
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write("#!/bin/sh\n")
         os.chmod(path, 0o755)
 
     def test_new_server_home_path_mapped_and_confirm(self):
-        cmd = f"{self.m['home']}/.local/bin/mytool"
+        cmd = norm(f"{self.m['home']}/.local/bin/mytool{EXE}")
         self.put_claude_json(self.m, {"mcpServers": {"tool": {"command": cmd, "args": ["--x"]}}})
         self.put_claude_json(self.u, {"theme": "dark"})
         # a real file at the mapped path on both sides, so resolution finds it cleanly
@@ -64,7 +67,7 @@ class McpPart(unittest.TestCase):
         code, out = self.sync("--confirm", out["token"])
         self.assertEqual(code, 0, out)
         u_cfg = self.get_claude_json(self.u)
-        self.assertEqual(u_cfg["mcpServers"]["tool"]["command"], f"{self.u['home']}/.local/bin/mytool")
+        self.assertEqual(u_cfg["mcpServers"]["tool"]["command"], norm(f"{self.u['home']}/.local/bin/mytool{EXE}"))
         self.assertEqual(u_cfg["mcpServers"]["tool"]["args"], ["--x"])
         self.assertEqual(u_cfg["theme"], "dark", "other keys untouched")
         self.assertEqual(self.get_claude_json(self.m), {"mcpServers": {"tool": {"command": cmd, "args": ["--x"]}}},
@@ -83,7 +86,7 @@ class McpPart(unittest.TestCase):
         code, out = self.sync("--confirm", out["token"])
         self.assertEqual(code, 0, out)
         u_cfg = self.get_claude_json(self.u)
-        self.assertEqual(u_cfg["mcpServers"]["tool"]["command"], f"{self.u['home']}/.local/bin/mytool")
+        self.assertEqual(u_cfg["mcpServers"]["tool"]["command"], norm(f"{self.u['home']}/.local/bin/mytool{EXE}"))
 
     def test_secret_env_server_skipped_with_warning(self):
         self.put_claude_json(self.m, {"mcpServers": {"secure": {"command": "run-secure",
@@ -145,8 +148,8 @@ class McpPart(unittest.TestCase):
         self.assertEqual(self.get_claude_json(self.m)["mcpServers"]["tool"]["command"], cmd)
 
     def test_project_only_written_where_the_folder_exists(self):
-        exists_m, exists_u = f"{self.m['home']}/dev/exists", f"{self.u['home']}/dev/exists"
-        missing_m = f"{self.m['home']}/dev/missing"
+        exists_m, exists_u = (norm(f"{r['home']}/dev/exists") for r in (self.m, self.u))
+        missing_m = norm(f"{self.m['home']}/dev/missing")
         os.makedirs(exists_m)
         os.makedirs(exists_u)  # the matching folder exists on ubuntu too
         os.makedirs(missing_m)  # nothing matching exists on ubuntu
@@ -159,7 +162,7 @@ class McpPart(unittest.TestCase):
         self.assertEqual(code, 0, out)
         u_projects = self.get_claude_json(self.u).get("projects", {})
         self.assertIn(exists_u, u_projects)
-        self.assertNotIn(f"{self.u['home']}/dev/missing", u_projects)
+        self.assertNotIn(norm(f"{self.u['home']}/dev/missing"), u_projects)
 
     def test_a_working_command_on_each_side_is_kept(self):
         # An nvm npx on one machine and a ~/.local/bin npx on the other are both kept as they are.

@@ -3,7 +3,6 @@
 runs. Fake machines as in tests/test_cli.py."""
 import json
 import os
-import stat
 import subprocess
 import sys
 import tempfile
@@ -11,15 +10,18 @@ import unittest
 
 from claude_sync import h_plugins
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fakes import write_command  # noqa: E402
+
+norm = os.path.normpath
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # A stand-in for the real `claude` binary: it only understands the four shapes p_plugins
 # sends, logs each call, and updates the fake home's plugin json files the way the real
 # CLI would, so the read side of a later scan sees the change.
-FAKE_CLAUDE = '''#!/usr/bin/env python3
-import json, os, sys
+FAKE_CLAUDE = '''import json, os, sys
 
-home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0]))))
 plugins_dir = os.path.join(home, ".claude", "plugins")
 os.makedirs(plugins_dir, exist_ok=True)
 installed_path = os.path.join(plugins_dir, "installed_plugins.json")
@@ -73,8 +75,8 @@ class Plugins(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
-        self.m = {"home": f"{t}/mac", "desktop": f"{t}/mac/Library/Application Support/Claude"}
-        self.u = {"home": f"{t}/ubu", "desktop": f"{t}/ubu/.config/Claude"}
+        self.m = {"home": norm(f"{t}/mac"), "desktop": norm(f"{t}/mac/Library/Application Support/Claude")}
+        self.u = {"home": norm(f"{t}/ubu"), "desktop": norm(f"{t}/ubu/.config/Claude")}
         common = {"platform": "Test", "app_running": False, "cli_pids": [], "claude_version": "x"}
         self.log = f"{t}/claude.log"
         self.env = {**os.environ, "FAKE_CLAUDE_LOG": self.log, "CLAUDE_SYNC_TEST_ROOTS": json.dumps({
@@ -82,13 +84,7 @@ class Plugins(unittest.TestCase):
         for r in (self.m, self.u):
             os.makedirs(f"{r['home']}/.claude", exist_ok=True)
             os.makedirs(r["desktop"], exist_ok=True)
-            bin_dir = f"{r['home']}/.local/bin"
-            os.makedirs(bin_dir, exist_ok=True)
-            script = f"{bin_dir}/claude"
-            with open(script, "w") as f:
-                f.write(FAKE_CLAUDE)
-            st = os.stat(script)
-            os.chmod(script, st.st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+            write_command(f"{r['home']}/.local/bin/claude", FAKE_CLAUDE)
 
     def tearDown(self):
         self.tmp.cleanup()

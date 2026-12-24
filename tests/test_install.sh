@@ -32,20 +32,32 @@ JSON
 HOME="$FAKE_HOME" bash "$INSTALL_SH" >/dev/null
 HOME="$FAKE_HOME" bash "$INSTALL_SH" >/dev/null
 
-[ -L "$FAKE_HOME/.local/bin/claude-sync" ] || fail "missing claude-sync symlink"
-[ "$(readlink "$FAKE_HOME/.local/bin/claude-sync")" = "$REPO_ROOT/claude-sync" ] \
-  || fail "claude-sync symlink points at the wrong target"
+case "$(uname -s)" in
+  MINGW* | MSYS*) WINDOWS=1 PYTHON=(py -3) ;;
+  *) WINDOWS="" PYTHON=(python3) ;;
+esac
+SKILL="$FAKE_HOME/.claude/skills/claude-sync"
 
-[ -L "$FAKE_HOME/.claude/skills/claude-sync" ] || fail "missing skill symlink"
-[ "$(readlink "$FAKE_HOME/.claude/skills/claude-sync")" = "$REPO_ROOT/skill" ] \
-  || fail "skill symlink points at the wrong target"
+if [ -n "$WINDOWS" ]; then
+  "$FAKE_HOME/.local/bin/claude-sync" --help > /dev/null || fail "the Git Bash start script does not run"
+  MSYS2_ARG_CONV_EXCL='*' cmd /c "$(cygpath -w "$FAKE_HOME/.local/bin/claude-sync.cmd")" --help > /dev/null \
+    || fail "claude-sync.cmd does not run"
+  [ "$SKILL" -ef "$REPO_ROOT/skill" ] || fail "the skill junction points at the wrong target"
+  cmd //c rmdir "$(cygpath -w "$SKILL")"  # so the cleanup cannot follow it into the repo
+else
+  [ -L "$FAKE_HOME/.local/bin/claude-sync" ] || fail "missing claude-sync symlink"
+  [ "$(readlink "$FAKE_HOME/.local/bin/claude-sync")" = "$REPO_ROOT/claude-sync" ] \
+    || fail "claude-sync symlink points at the wrong target"
+  [ -L "$SKILL" ] || fail "missing skill symlink"
+  [ "$(readlink "$SKILL")" = "$REPO_ROOT/skill" ] || fail "skill symlink points at the wrong target"
+fi
 
 CACHE_DIR="$FAKE_HOME/.cache/claude-sync"
 [ -d "$CACHE_DIR" ] || fail "missing cache dir"
 MODE="$(stat -c '%a' "$CACHE_DIR" 2>/dev/null || stat -f '%Lp' "$CACHE_DIR")"
-[ "$MODE" = "700" ] || fail "cache dir mode is $MODE, want 700"
+[ -n "$WINDOWS" ] || [ "$MODE" = "700" ] || fail "cache dir mode is $MODE, want 700"
 
-python3 - "$FAKE_HOME/.claude/settings.json" <<'PYEOF'
+"${PYTHON[@]}" - "$FAKE_HOME/.claude/settings.json" <<'PYEOF'
 import json
 import sys
 

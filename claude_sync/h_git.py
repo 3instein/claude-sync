@@ -5,6 +5,7 @@ import platform
 import shlex
 import signal
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 try:
     from claude_sync.helper import COMMANDS, is_link
@@ -13,6 +14,7 @@ except ImportError:  # inside the combined program COMMANDS already exists
 
 FETCH_TIMEOUT = 30
 GIT_TIMEOUT = 10
+WORKERS = 8
 
 
 def _kill_tree(pid):
@@ -83,8 +85,19 @@ def _status(path):
     return changed, untracked, None
 
 
-def _scan_one(path, system, kind):
-    fetch_warning = _fetch(path, system)
+def _fetch_repo(paths, system):
+    """Worktrees share the refs of their repo, so fetch one time per remote. {path: warning}."""
+    done, out = {}, {}
+    for path in paths:
+        branch = _git_out(path, ["rev-parse", "--abbrev-ref", "HEAD"])
+        remote = _git_out(path, ["config", "--get", f"branch.{branch}.remote"]) or "origin"
+        if remote not in done:
+            done[remote] = _fetch(path, system)
+        out[path] = done[remote]
+    return out
+
+
+def _scan_one(path, kind, fetch_warning):
     origin = _git_out(path, ["config", "--get", "remote.origin.url"])
     branch = _git_out(path, ["rev-parse", "--abbrev-ref", "HEAD"])
     upstream = _git_out(path, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
@@ -144,13 +157,14 @@ def _find_worktrees(repo_path):
 
 def cmd_git_scan(args, stdin):
     system = platform.system()
-    dev_dir = f"{args['home']}/dev"
-    repos = []
-    for repo_path in _find_repos(dev_dir):
-        repos.append(_scan_one(repo_path, system, "repo"))
-        for wt_path in _find_worktrees(repo_path):
-            repos.append(_scan_one(wt_path, system, "worktree"))
-    return {"repos": repos}
+    repos = _find_repos(os.path.join(args["home"], "dev"))
+    with ThreadPoolExecutor(WORKERS) as pool:
+        groups = [[r, *wts] for r, wts in zip(repos, pool.map(_find_worktrees, repos))]
+        warnings = {}
+        for w in pool.map(lambda g: _fetch_repo(g, system), groups):
+            warnings.update(w)
+        items = [(p, "worktree" if i else "repo") for g in groups for i, p in enumerate(g)]
+        return {"repos": list(pool.map(lambda it: _scan_one(*it, warnings[it[0]]), items))}
 
 
 COMMANDS.update({"git_scan": cmd_git_scan})

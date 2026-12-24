@@ -8,8 +8,9 @@ import tempfile
 import time
 import unittest
 
-from claude_sync import paths
+from claude_sync import helper, paths
 
+norm = os.path.normpath
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OLD = int(time.time()) - 3600  # older than the live window
 
@@ -18,8 +19,8 @@ class EndToEnd(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
-        self.m = {"home": f"{t}/mac", "desktop": f"{t}/mac/Library/Application Support/Claude"}
-        self.u = {"home": f"{t}/ubu", "desktop": f"{t}/ubu/.config/Claude"}
+        self.m = {"home": norm(f"{t}/mac"), "desktop": norm(f"{t}/mac/Library/Application Support/Claude")}
+        self.u = {"home": norm(f"{t}/ubu"), "desktop": norm(f"{t}/ubu/.config/Claude")}
         common = {"platform": "Test", "app_running": False, "cli_pids": [], "claude_version": "x"}
         self.env = {**os.environ, "CLAUDE_SYNC_TEST_ROOTS": json.dumps({
             "here": {**self.m, **common, "hostname": "mac"},
@@ -66,7 +67,7 @@ class EndToEnd(unittest.TestCase):
         code, out = self.sync()
         self.assertEqual(code, 0, out)
         moved = json.loads(self.get(self.u, f"{self.project(self.u)}/s1.jsonl"))
-        self.assertEqual(moved["cwd"], self.u["home"] + "/dev/x")
+        self.assertEqual(moved["cwd"], norm(self.u["home"] + "/dev/x"))
         memory = self.get(self.u, f"{self.project(self.u)}/memory/note.md")
         self.assertIn(self.m["home"].encode(), memory, "memory text is not rewritten")
         self.assertEqual(self.sync("status")[0], 0)
@@ -128,8 +129,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.sync()[0], 0)
         ucwd = self.u["desktop"] + "/scratch-workspaces/o/a/scratch-1"
         moved = json.loads(self.get(self.u, f"projects/{paths.folder_name(ucwd)}/s9.jsonl"))
-        self.assertEqual(moved["cwd"], ucwd)
+        self.assertEqual(moved["cwd"], norm(ucwd))
 
+    @unittest.skipIf(os.name == "nt", "only the old Mac to Ubuntu migration rewrote free text")
     def test_migrated_copy_with_rewritten_text_is_in_sync(self):
         # The migration replaced the home path in all text, not only in path fields.
         mcwd, ucwd = self.m["home"] + "/dev/x", self.u["home"] + "/dev/x"
@@ -237,8 +239,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_lock_blocks_a_second_run(self):
         lock = {"host": "mac", "pid": os.getpid(), "run_id": "x",
-                "start": subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())],
-                                        capture_output=True, text=True).stdout.strip()}
+                "start": helper.proc_start(os.getpid())}
         os.makedirs(f"{self.u['home']}/.cache/claude-sync", exist_ok=True)
         from claude_sync.remote import Runner
         Runner(None).call("lock_write", {**self.u, "lock": lock})

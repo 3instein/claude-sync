@@ -6,15 +6,19 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fakes import write_command  # noqa: E402
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # A fake claude: `--version` prints the version in its folder, `update` writes the new one.
-FAKE = """#!/bin/sh
-dir=$(dirname "$0")
-case "$1" in
-  --version) cat "$dir/version" ;;
-  update) echo "2.1.283 (Claude Code)" > "$dir/version"; echo "$0 update" >> "$FAKE_CLAUDE_LOG"; echo updated ;;
-esac
+FAKE = """import os, sys
+version = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "version")
+if sys.argv[1] == "--version":
+    print(open(version).read().strip())
+elif sys.argv[1] == "update":
+    open(version, "w").write("2.1.283 (Claude Code)")
+    open(os.environ["FAKE_CLAUDE_LOG"], "a").write(sys.argv[0] + " update\\n")
 """
 
 
@@ -25,14 +29,11 @@ class Update(unittest.TestCase):
         self.log = f"{t}/log"
         roots = {}
         for name, ver in (("here", "2.1.280 (Claude Code)"), ("ubu", "2.1.281 (Claude Code)")):
-            home = f"{t}/{name}"
-            desktop = f"{home}/desk"
+            home = os.path.join(t, name)
+            desktop = os.path.join(home, "desk")
             os.makedirs(f"{home}/.claude", exist_ok=True)
             os.makedirs(desktop, exist_ok=True)
-            os.makedirs(f"{home}/.local/bin", exist_ok=True)
-            with open(f"{home}/.local/bin/claude", "w") as f:
-                f.write(FAKE)
-            os.chmod(f"{home}/.local/bin/claude", 0o755)
+            write_command(f"{home}/.local/bin/claude", FAKE)
             with open(f"{home}/.local/bin/version", "w") as f:
                 f.write(ver + "\n")
             roots[name] = {"home": home, "desktop": desktop, "hostname": name, "platform": "Test",

@@ -85,7 +85,7 @@ def cmd_mcp_write(args, stdin):
 def _search_dirs(home):
     # PATH first (a non-interactive ssh shell has a short one), then the usual install spots.
     path_dirs = os.environ.get("PATH", "").split(os.pathsep)
-    extra = [f"{home}/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+    extra = [os.path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
     seen, out = set(), []
     for d in path_dirs + extra:
         if d and d not in seen:

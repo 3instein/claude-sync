@@ -3,14 +3,16 @@ as each one's origin. Fake machines as in tests/test_cli.py."""
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
-from claude_sync import h_git
+from claude_sync import h_git, helper
 
+norm = os.path.normpath
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t.com",
           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t.com"}
@@ -35,8 +37,8 @@ class Git(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
-        self.m = {"home": f"{t}/mac", "desktop": f"{t}/mac/Library/Application Support/Claude"}
-        self.u = {"home": f"{t}/ubu", "desktop": f"{t}/ubu/.config/Claude"}
+        self.m = {"home": norm(f"{t}/mac"), "desktop": norm(f"{t}/mac/Library/Application Support/Claude")}
+        self.u = {"home": norm(f"{t}/ubu"), "desktop": norm(f"{t}/ubu/.config/Claude")}
         common = {"platform": "Test", "app_running": False, "cli_pids": [], "claude_version": "x"}
         self.env = {**os.environ, "CLAUDE_SYNC_TEST_ROOTS": json.dumps({
             "here": {**self.m, **common, "hostname": "mac"}, "ubu": {**self.u, **common, "hostname": "ubu"}})}
@@ -150,8 +152,11 @@ class Git(unittest.TestCase):
         self.assertEqual(len(entries), 1, out)
         self.assertEqual(entries[0]["machine"], "ubu")
         expect_path = f"{self.u['home']}/dev/solo"
-        cmd = f"git clone -- {shlex.quote(bare_dir)} {shlex.quote(expect_path)}"
-        self.assertEqual(entries[0]["next"], _ssh_next(cmd, "ubu"))
+        if os.name == "nt":  # cmd.exe on the other machine: double quotes, and no bash
+            expect = f"""ssh ubu 'git "clone" "--" "{bare_dir}" "{norm(expect_path)}"'"""
+        else:
+            expect = _ssh_next(f"git clone -- {shlex.quote(bare_dir)} {shlex.quote(expect_path)}", "ubu")
+        self.assertEqual(entries[0]["next"], expect)
 
     def test_unsafe_origin_is_skipped_not_cloned(self):
         # fix round 4: a clone URL is content from the other machine and must never be
@@ -189,7 +194,8 @@ class Git(unittest.TestCase):
         self.assertEqual(len(entries), 1, out)
         next_cmd = entries[0]["next"]
         self.assertIn(shlex.quote(mac_path), next_cmd)
-        subprocess.run(next_cmd, shell=True, cwd=self.tmp.name, env=GIT_ENV, check=True, capture_output=True)
+        # Claude runs it in bash, on Windows too (Git Bash)
+        subprocess.run([shutil.which("bash"), "-c", next_cmd], cwd=self.tmp.name, env=GIT_ENV, check=True, capture_output=True)
         code, out = self.sync("status")
         self.assertEqual(self.by_state(out, "ahead"), [])
 
@@ -260,18 +266,20 @@ class HGitRobustness(unittest.TestCase):
         # must kill the whole group instead.
         with tempfile.TemporaryDirectory() as t:
             pid_file = os.path.join(t, "pid")
-            script = f"sleep 5 & echo $! > {shlex.quote(pid_file)}; wait"
+            script = ("import subprocess, sys\n"
+                      "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])\n"
+                      "with open(sys.argv[1], 'w') as f:\n    f.write(str(p.pid))\n"
+                      "p.wait()")
             start = time.time()
-            code, out, err = h_git._run_git(["sh", "-c", script], timeout=1)
+            code, out, err = h_git._run_git([sys.executable, "-c", script, pid_file], timeout=2)
             elapsed = time.time() - start
             self.assertIsNone(code)
             self.assertEqual(err, "timed out")
-            self.assertLess(elapsed, 4, "the whole call must return promptly, not wait out the sleep")
+            self.assertLess(elapsed, 6, "the whole call must return promptly, not wait out the sleep")
             with open(pid_file) as f:
                 child_pid = int(f.read().strip())
         time.sleep(0.2)
-        with self.assertRaises(ProcessLookupError, msg="the grandchild sleep must have been killed too"):
-            os.kill(child_pid, 0)
+        self.assertEqual(helper.proc_start(child_pid), "", "the grandchild sleep must have been killed too")
 
     def test_status_timeout_is_a_warning_not_a_crash(self):
         real_run_git = h_git._run_git

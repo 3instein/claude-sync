@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+norm = os.path.normpath
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -15,8 +16,8 @@ class DevRoot(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
-        self.m = {"home": f"{t}/mac", "desktop": f"{t}/mac/Library/Application Support/Claude"}
-        self.u = {"home": f"{t}/ubu", "desktop": f"{t}/ubu/.config/Claude"}
+        self.m = {"home": norm(f"{t}/mac"), "desktop": norm(f"{t}/mac/Library/Application Support/Claude")}
+        self.u = {"home": norm(f"{t}/ubu"), "desktop": norm(f"{t}/ubu/.config/Claude")}
         common = {"platform": "Test", "app_running": False, "cli_pids": [], "claude_version": "x"}
         self.env = {**os.environ, "CLAUDE_SYNC_TEST_ROOTS": json.dumps({
             "here": {**self.m, **common, "hostname": "mac"},
@@ -91,7 +92,7 @@ class DevRoot(unittest.TestCase):
         code, out = self.sync("--confirm", out["token"])
         self.assertEqual(code, 0, out)
         copied = json.loads(self.get(self.u, "myrepo/.claude/settings.local.json"))
-        self.assertEqual(copied["permissions"]["allow"], [f"Read({self.u['home']}/dev/**)"])
+        self.assertEqual(copied["permissions"]["allow"], ["Read(" + self.u["home"].replace("\\", "/") + "/dev/**)"])
 
     def test_settings_in_a_plain_folder_do_not_stop_every_run(self):
         # A folder that is not a repo: its settings.local.json syncs after one confirm, and the next run is in sync.

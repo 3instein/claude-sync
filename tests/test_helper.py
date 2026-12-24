@@ -10,10 +10,12 @@ import tempfile
 import time
 import unittest
 
-from claude_sync import paths, remote
+from claude_sync import helper, paths, remote
 from claude_sync.model import Machine
 
 MTIME = 1_790_000_000
+norm = os.path.normpath
+posix_modes = unittest.skipIf(os.name == "nt", "Windows has no POSIX file modes")
 
 
 def read(p):
@@ -25,8 +27,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
-        self.mac = Machine("here", f"{t}/mac", f"{t}/mac/Library/Application Support/Claude", "mac")
-        self.ubu = Machine("ubuntu-pc", f"{t}/ubu", f"{t}/ubu/.config/Claude", "ubu")
+        self.mac = Machine("here", norm(f"{t}/mac"), norm(f"{t}/mac/Library/Application Support/Claude"), "mac")
+        self.ubu = Machine("ubuntu-pc", norm(f"{t}/ubu"), norm(f"{t}/ubu/.config/Claude"), "ubu")
         for m in (self.mac, self.ubu):
             os.makedirs(f"{m.home}/.claude", exist_ok=True)
             os.makedirs(m.desktop, exist_ok=True)
@@ -125,11 +127,15 @@ class PackApplyUndo(Base):
         target = f"{self.ubu.home}/.claude/projects/{paths.folder_name(self.ubu.home + '/dev/x')}/s1.jsonl"
         with open(target, "rb") as f:
             written = f.read()
-        self.assertEqual(json.loads(written.splitlines()[0])["cwd"], f"{self.ubu.home}/dev/x")
+        self.assertEqual(json.loads(written.splitlines()[0])["cwd"], norm(f"{self.ubu.home}/dev/x"))
         self.assertNotIn(b"partial", written, "only full lines are sent")
         st = os.stat(target)
-        self.assertEqual((stat.S_IMODE(st.st_mode), int(st.st_mtime)), (0o600, MTIME))
+        self.assertEqual(int(st.st_mtime), MTIME)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
         self.assertEqual(out["written"][self.KEY], [MTIME, len(written)])
+        if os.name == "nt":
+            return
         cache = f"{self.ubu.home}/.cache/claude-sync"
         self.assertEqual(stat.S_IMODE(os.stat(cache).st_mode), 0o700)
 
@@ -204,8 +210,7 @@ class LockStateProcs(Base):
         self.assertIsNone(self.call(self.mac, "lock_read")["lock"])
 
     def test_proc_alive_checks_start_time(self):
-        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())],
-                               capture_output=True, text=True).stdout.strip()
+        start = helper.proc_start(os.getpid())
         self.assertTrue(self.call(self.mac, "proc_alive", pid=os.getpid(), start=start)["alive"])
         self.assertFalse(self.call(self.mac, "proc_alive", pid=os.getpid(), start="Mon Jan  1 00:00:00 2001")["alive"])
         self.assertFalse(self.call(self.mac, "proc_alive", pid=999_999, start=start)["alive"])
@@ -216,7 +221,8 @@ class LockStateProcs(Base):
         self.call(self.mac, "state_write", stdin=json.dumps(state).encode())
         self.assertEqual(self.call(self.mac, "state_read")["state"], state)
         p = f"{self.mac.home}/.cache/claude-sync/state.json"
-        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
 
     def test_prune_old_backups(self):
         self.put(self.ubu, "plans/p.md", b"x")
@@ -320,6 +326,7 @@ class ExpectPrecondition(Base):
         self.assertTrue(os.path.exists(target))
 
 
+@posix_modes
 class Modes(Base):
     def test_exec_bit_round_trips_as_700(self):
         p = self.put(self.mac, "commands/run.sh", b"#!/bin/sh\n")
@@ -345,6 +352,7 @@ class InventoryWarnings(Base):
         out = self.call(self.mac, "inventory", folders={})
         self.assertTrue(any("skills" in w for w in out["warnings"]))
 
+    @posix_modes
     def test_unreadable_folder_warns(self):
         p = f"{self.mac.home}/.claude/agents"
         os.makedirs(p)
