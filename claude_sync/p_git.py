@@ -49,14 +49,14 @@ def _classify(rec, side, m, ctx):
     if rec["kind"] == "worktree":
         # Fix round: never report a worktree as anything but an unpushed branch. A
         # worktree present on only one machine is never "missing" either (below).
-        return None if rec["upstream"] else {"state": "unpushed_branch"}
+        return {"state": "unpushed_branch"} if rec["unpushed"] else None
     if rec["changed"] or rec["untracked"]:
         files = sorted(rec["changed"] + rec["untracked"])[:20]
         return {"state": "uncommitted", "files": files}
     if not rec["origin"]:
         return {"state": "no_remote"}
     if not rec["upstream"]:
-        return {"state": "unpushed_branch"}
+        return {"state": "unpushed_branch"} if rec["unpushed"] else None
     ahead, behind = rec["ahead"], rec["behind"]
     if ahead and behind:
         return {"state": "diverged"}

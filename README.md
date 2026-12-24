@@ -93,7 +93,7 @@ The git check fetches each repo on both machines and reads its state. It never c
 | Ahead | Stop `git`, with a `next` push command. |
 | Uncommitted changes | Stop `git`, with the list of files. |
 | Diverged | Stop `git`. |
-| Branch with no upstream | Stop `git`. |
+| Branch with commits that were never pushed | Stop `git`. A branch that GitHub deleted after a merge does not stop. |
 | On one machine only | Stop `git`, with a `next` clone command. |
 | No remote | A warning only. |
 
@@ -314,6 +314,12 @@ If the installer says that long paths are off, turn them on in PowerShell as adm
 
 ```powershell
 Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled 1
+```
+
+Git has its own setting for long paths. Without it, a clone with a path over 260 characters fails:
+
+```powershell
+git config --global core.longpaths true
 ```
 
 ### What is different on Windows

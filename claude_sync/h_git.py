@@ -97,6 +97,16 @@ def _fetch_repo(paths, system):
     return out
 
 
+def _unpushed(path, branch):
+    """True when HEAD holds commits that are on no remote. A branch that lost its upstream does not
+    count: GitHub deletes a branch after the merge, and a squash merge gives the commits new ids.
+    ponytail: a commit made after that merge is missed; ask GitHub for the PR if it matters."""
+    if branch and branch != "HEAD" and _git_out(path, ["config", "--get", f"branch.{branch}.merge"]):
+        return False
+    known = ["--remotes"] if branch != "HEAD" else ["--remotes", "--branches"]
+    return _git_out(path, ["rev-list", "--count", "HEAD", "--not", *known]) != "0"
+
+
 def _scan_one(path, kind, fetch_warning):
     origin = _git_out(path, ["config", "--get", "remote.origin.url"])
     branch = _git_out(path, ["rev-parse", "--abbrev-ref", "HEAD"])
@@ -108,7 +118,7 @@ def _scan_one(path, kind, fetch_warning):
             behind, ahead = (int(x) for x in counts.split())
     changed, untracked, status_warning = _status(path)
     return {"path": path, "kind": kind, "origin": origin, "branch": None if branch == "HEAD" else branch,
-            "upstream": upstream, "ahead": ahead, "behind": behind, "changed": changed,
+            "upstream": upstream, "unpushed": not upstream and _unpushed(path, branch), "ahead": ahead, "behind": behind, "changed": changed,
             "untracked": untracked, "fetch_warning": fetch_warning, "status_warning": status_warning}
 
 
@@ -137,13 +147,15 @@ def _find_repos(dev_dir):
 
 
 def _find_worktrees(repo_path):
-    """Every worktree `git worktree list` knows about, besides the main one. git resolves
+    """Every worktree `git worktree list` knows about, besides the main one and those whose folder
+    is gone. git resolves
     symlinks in the paths it reports; map a worktree back under repo_path's own (possibly
     symlinked) form, so it still sits under the machine's home for paths.neutral()."""
     code, out, _ = _run_git(["git", "-C", repo_path, "worktree", "list", "--porcelain"], GIT_TIMEOUT)
     if code != 0:
         return []
-    listed = [line[len("worktree "):] for line in out.splitlines() if line.startswith("worktree ")]
+    blocks = [b.splitlines() for b in out.split("\n\n") if b.strip()]
+    listed = [b[0][len("worktree "):] for b in blocks if not any(x.startswith("prunable") for x in b)]
     real_repo = os.path.realpath(repo_path)
     out_paths = []
     for p in map(os.path.normpath, listed):  # git writes C:/x on Windows

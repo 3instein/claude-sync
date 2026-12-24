@@ -215,6 +215,8 @@ class Git(unittest.TestCase):
         _git("worktree", "add", "-b", "feature", ubu_wt, cwd=ubu_path)
         with open(os.path.join(mac_wt, "d.txt"), "w") as f:
             f.write("new")
+        for wt in (mac_wt, ubu_wt):
+            _commit(wt, "wt.txt", wt)
         code, out = self.sync("status")
         # a worktree's own entries are separate from its main repo's path...
         wt_entries = [e for e in self.git_entries(out) if e["repo"].endswith(".worktrees/feature")]
@@ -254,9 +256,18 @@ class Git(unittest.TestCase):
         _git("worktree", "add", "-b", "feature", mac_wt, cwd=mac_path)
         _git("worktree", "add", "-b", "feature", ubu_wt, cwd=ubu_path)
         code, out = self.sync("status")
-        wt_entries = [e for e in self.git_entries(out) if e["repo"].endswith(".worktrees/feature")]
-        self.assertEqual({e["state"] for e in wt_entries}, {"unpushed_branch"}, out)
+        self.assertEqual(self.git_entries(out), [], "a new branch without commits has nothing to push")
+        _commit(mac_wt, "f.txt", "1")
+        code, out = self.sync("status")
+        self.assertEqual([(e["machine"], e["state"]) for e in self.git_entries(out)], [("here", "unpushed_branch")], out)
+        self.assertTrue(self.git_entries(out)[0]["repo"].endswith(".worktrees/feature"))
         self.assertIn("git", out["stopped"])
+        # pushed, squash merged, then deleted on the server
+        _git("push", "-u", "origin", "feature", cwd=mac_wt)
+        _git("push", "origin", "--delete", "feature", cwd=mac_wt)
+        self.assertEqual(self.git_entries(self.sync("status")[1]), [])
+        shutil.rmtree(mac_wt)
+        self.assertEqual(self.sync("status")[1]["warnings"], [], "a worktree without its folder is skipped")
 
 
 class HGitRobustness(unittest.TestCase):
