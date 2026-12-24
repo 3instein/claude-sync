@@ -9,7 +9,7 @@ except ImportError:  # inside the combined program the names already exist
 
 
 def _update_version(binary):
-    out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=20)
+    out = subprocess.run([binary, "--version"], capture_output=True, encoding="utf-8", errors="replace", timeout=20)
     return out.stdout.strip() or None
 
 
@@ -20,7 +20,7 @@ def cmd_claude_update(args, stdin):
         return {"found": False}
     before = _update_version(binary)
     try:
-        out = subprocess.run([binary, "update"], capture_output=True, text=True, timeout=180)
+        out = subprocess.run([binary, "update"], capture_output=True, encoding="utf-8", errors="replace", timeout=180)
         code, tail = out.returncode, (out.stdout + out.stderr)[-500:]
     except subprocess.TimeoutExpired:
         code, tail = None, "timed out"

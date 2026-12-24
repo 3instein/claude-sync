@@ -86,7 +86,8 @@ def cmd_plugins_run(args, stdin):
     if not claude_bin:
         return {"code": 1, "output": "claude binary not found"}
     try:
-        res = subprocess.run([claude_bin, "plugin"] + argv, capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        res = subprocess.run([claude_bin, "plugin"] + argv, capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=RUN_TIMEOUT)
         code, output = res.returncode, res.stdout + res.stderr
     except subprocess.TimeoutExpired:
         code, output = 1, "claude plugin command timed out"

@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from claude_sync import h_plugins
+from claude_sync import h_plugins, h_update
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fakes import write_command  # noqa: E402
@@ -196,6 +196,16 @@ class Plugins(unittest.TestCase):
                    ["marketplace", "remove", "--", "-n"]):
             with self.assertRaises(ValueError):
                 h_plugins.cmd_plugins_run({"home": self.m["home"], "desktop": self.m["desktop"], "argv": bad}, b"")
+
+    def test_command_output_is_decoded_as_utf8_and_bad_bytes_are_replaced(self):
+        # Windows decodes with cp1252 by default, which has no character for byte 0x9d.
+        with tempfile.TemporaryDirectory() as home:
+            write_command(os.path.join(home, ".local", "bin", "claude"),
+                          "import sys\nsys.stdout.buffer.write(b'\\xe2\\x80\\x9d ok \\x9d')\n")
+            out = h_plugins.cmd_plugins_run({"home": home, "argv": ["install", "--", "a@b"]}, b"")
+            self.assertEqual(out, {"code": 0, "output": "\u201d ok \ufffd"})
+            up = h_update.cmd_claude_update({"home": home}, b"")
+            self.assertEqual((up["before"], up["code"], up["output"]), ("\u201d ok \ufffd", 0, "\u201d ok \ufffd"))
 
     def test_failed_plugin_command_is_an_error_warning(self):
         self.seed_installed(self.m, ["fail@bar"])
